@@ -13,6 +13,7 @@
 #pragma once
 
 #include <cstdio>
+#include <cstdlib>
 
 #include "../sound/driver.h"
 #include "../sound/qsound.h"
@@ -297,9 +298,9 @@ private:
             const bool fromAdded = (cpu.a[0] >> 16) == 0x3F || (cpu.a[1] >> 16) == 0x3F;
             if (address & 0x4000) {
                 mark = 1;
-            } else if (fromAdded) {
+            } else if (fromAdded && !getenv("CPS2RECOMP_NO_MARK2")) { // (diagnostic: the one-bank-up rule off)
                 mark = 2;
-            } else if ((address & 6) == 0) {
+            } else if ((address & 6) == 0 && !getenv("CPS2RECOMP_NO_CLEAR")) { // (diagnostic: a normal write no longer takes the extra mark off)
                 mark = 0;
             }
             return;

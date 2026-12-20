@@ -910,7 +910,9 @@ void Register(const Description &description) {
     game.features.push_back({"practice_stage", kPractice, "Stage", "The stage training mode begins at.", 0, d.stages});
     game.features.push_back({"practice_at", kPractice, "Begin at", "The stage's start, or its boss (the way there is run unseen, out of harm).", 0,
                              {"The stage's start", "The boss"}});
-    game.features.push_back({"practice_fighter", kPractice, "Fighter", "The fighter training mode is played with.", 0, d.fighters});
+    if (d.fighters.size() > 1) { // (a game with one plane, 1944's, has nothing to choose)
+        game.features.push_back({"practice_fighter", kPractice, "Fighter", "The fighter training mode is played with.", 0, d.fighters});
+    }
     std::vector<const char *> ships = {"As the game has them"}, bombs = {"As the game has them"}, power = {"As the game has it"};
     static const char *const kNumbers[] = {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9"};
     for (int n = 1; n <= d.maxShips && n < 10; n++) {
@@ -923,8 +925,12 @@ void Register(const Description &description) {
     for (int n = 0; n <= d.maxPower && n < 10; n++) {
         power.push_back(n == d.maxPower ? "Full" : kPowers[n]);
     }
-    game.features.push_back({"practice_ships", kPractice, "Ships", "The ships at training mode's start (with the one in play).", 0, ships});
-    game.features.push_back({"practice_bombs", kPractice, "Bombs", "The bombs at training mode's start.", 0, bombs});
+    if (d.setShips) { // (a game whose plane has a gauge in place of ships, 1944, has no Ships row)
+        game.features.push_back({"practice_ships", kPractice, "Ships", "The ships at training mode's start (with the one in play).", 0, ships});
+    }
+    if (d.setBombs) {
+        game.features.push_back({"practice_bombs", kPractice, "Bombs", "The bombs at training mode's start.", 0, bombs});
+    }
     if (d.setPower) {
         game.features.push_back({"practice_power", kPractice, "Power", "The shot's power at training mode's start.", 0, power});
     }
@@ -985,22 +991,25 @@ void Register(const Description &description) {
 
     // The slowdown, and the hit boxes (each game's sources register this after their own cheats, to come after them)
     game.features.push_back({"slowdown", "Game", "Slowdown",
-                             "Arcade perfect: the processor runs as on the board, waiting for its memory and giving the bus to the "
-                             "video chip, so the game slows down where and as much as the board does (checked frame by frame against "
-                             "a cycle-exact model of the board). None: the processor overclocked, with every clock and four times as "
-                             "many, so the game never runs short of time. Score attack, caravan and boss rush keep their best scores "
-                             "apart for each.",
-                             0, {"Arcade perfect", "None (overclocked)"}});
+                             "Arcade perfect: the board's speed, slowing down exactly where the board does. None: the processor "
+                             "runs faster than the board's, so the game seldom slows.",
+                             0, {"Arcade perfect", "None"}});
     game.boardTiming = BoardTiming;
-    game.features.push_back({"player_hitboxes", "Cheats", "Player hit boxes",
-                             "Each ship's true hit box, the only part of it an enemy shot can hit (far smaller than the ship). In every "
-                             "mode; drawn over the picture only, it changes nothing in the game."});
-    game.features.push_back({"enemy_hitboxes", "Cheats", "Enemy hit boxes",
-                             "Where each enemy's body can hit a ship (the faint orange boxes). In every mode; drawn over the picture "
-                             "only."});
-    game.features.push_back({"bullet_hitboxes", "Cheats", "Bullet hit boxes",
-                             "Where each enemy shot can hit a ship: the point the game tests against the ships' hit boxes (the yellow "
-                             "dots). In every mode; drawn over the picture only."});
+    if (d.shipBoxes) {
+        game.features.push_back({"player_hitboxes", "Cheats", "Player hit boxes",
+                                 "Each ship's true hit box, the only part of it an enemy shot can hit (far smaller than the ship). In every "
+                                 "mode; drawn over the picture only, it changes nothing in the game."});
+    }
+    if (d.bodyBoxes) {
+        game.features.push_back({"enemy_hitboxes", "Cheats", "Enemy hit boxes",
+                                 "Where each enemy's body can hit a ship (the faint orange boxes). In every mode; drawn over the picture "
+                                 "only."});
+    }
+    if (d.shotBoxes) {
+        game.features.push_back({"bullet_hitboxes", "Cheats", "Bullet hit boxes",
+                                 "Where each enemy shot can hit a ship: the point the game tests against the ships' hit boxes (the yellow "
+                                 "dots). In every mode; drawn over the picture only."});
+    }
 }
 
 } // namespace cps2recomp::shmup

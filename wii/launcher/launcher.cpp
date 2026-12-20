@@ -567,8 +567,7 @@ static void ArtStep(int game) {
     if (g_artStep > 5 || game < 0) return;
     char base[160];
     if (g_artStep == 0) {
-        snprintf(base, sizeof base, HP("/art/%s/logo"), kGames[game].id);
-        LoadImg(base, g_logo);
+        // (logo: not shown, so not loaded)
     } else {
         snprintf(base, sizeof base, HP("/art/%s/shot%d"), kGames[game].id, g_artStep);
         if (LoadImg(base, g_shot[g_shots])) g_shots++;
@@ -955,6 +954,7 @@ static bool Installed(int i) {
     snprintf(path, sizeof path, HP("/games/%s.dol"), kGames[i].id);
     struct stat st;
     if (stat(path, &st) != 0) return false;
+    if (!strcmp(kGames[i].id, "mgba")) return true; // (the emulator's own menu finds the GBA ROMs on the card)
     if (!strcmp(kGames[i].id, "3sx")) { // (not a ROM set: the player's own disc file, copied to cps2/3sx/)
         snprintf(path, sizeof path, HP("/3sx/SF33RD.AFS"));
         return stat(path, &st) == 0;
@@ -963,7 +963,7 @@ static bool Installed(int i) {
         snprintf(path, sizeof path, HP("/rom/%s.rom"), kGames[i].id);
         return stat(path, &st) == 0;
     }
-    if (!strcmp(kGames[i].id, "simpsons") || !strcmp(kGames[i].id, "tmnt") || !strcmp(kGames[i].id, "outrunners")) { // (not a ROM folder: the asset pack made from the ROM set on a computer)
+    if (!strcmp(kGames[i].id, "simpsons") || !strcmp(kGames[i].id, "tmnt") || !strcmp(kGames[i].id, "outrunners") || !strcmp(kGames[i].id, "segasonic")) { // (not a ROM folder: the asset pack made from the ROM set on a computer)
         snprintf(path, sizeof path, HP("/%s.assets"), kGames[i].id);
         return stat(path, &st) == 0;
     }
@@ -989,8 +989,8 @@ static void *ArenaAlloc(u32 n) {
 // ---------------------------------------------------------------- the screens
 
 static std::vector<int> g_list;
-static const int kTabs = 8;
-static int g_tab; // 0 all, 1 CPS-1, 2 CPS-2, 3 CPS-3, 4 Konami, 5 Sega, 6 favourites
+static const int kTabs = 9;
+static int g_tab; // 0 all, 1 CPS-1, 2 CPS-2, 3 CPS-3, 4 Konami, 5 Sega, 6 MSX/GBA, 7 Neo Geo, 8 favourites
 static const int kRows = 7; // game rows on screen (the list's box runs from the snapshot window's top edge to its bottom)
 static int g_sel, g_top;
 static int g_installedCount;
@@ -1017,9 +1017,9 @@ static int g_toastT;
 static void Rebuild(int keep = -1) {
     g_list.clear();
     for (int i = 0; i < kNumGames; i++) {
-        static const int tabCps[kTabs] = {0, 1, 2, 5, 3, 4, 6, 0}; // (the system each tab shows; 0: any)
-        if (g_tab >= 1 && g_tab <= 6 && kGames[i].cps != tabCps[g_tab]) continue;
-        if (g_tab == 7 && !g_fav[i]) continue;
+        static const int tabCps[kTabs] = {0, 1, 2, 5, 3, 4, 6, 8, 0}; // (the system each tab shows; 0: any)
+        if (g_tab >= 1 && g_tab <= 7 && kGames[i].cps != tabCps[g_tab] && !(g_tab == 6 && kGames[i].cps == 7)) continue; // (the MSX tab holds the GBA emulator too)
+        if (g_tab == 8 && !g_fav[i]) continue;
         if (!g_inst[i]) continue; // (a game that is not on the card is not listed)
         g_list.push_back(i);
     }
@@ -1418,7 +1418,7 @@ static void DrawHeader() {
 
 static void DrawTabs() {
     const CabTheme &th = T();
-    static const char *names[kTabs] = {"ALL", "CPS1", "CPS2", "CPS3", "KONAMI", "SEGA", "MSX", "FAV"};
+    static const char *names[kTabs] = {"ALL", "CPS1", "CPS2", "CPS3", "KONAMI", "SEGA", "MSX/GBA", "NEO GEO", "FAV"};
     Panel(15, 66, 274, 336, th.panelT, th.panelT, th.panelB, 10); // (top and bottom edges as the snapshot window's and the box below it)
     // the tabs keep their size and run on past the box, where they are cut off (a part of one shows that there are more); the row glides
     // along as L and R move the choice, so that the chosen tab and a little of its neighbours show
@@ -1481,7 +1481,7 @@ static void DrawList() {
         char sub[64];
         snprintf(sub, sizeof sub, "%s  %s", g.year ? std::to_string(g.year).c_str() : "----", g.genre);
         Text(tx, y + 19, 9, on ? th.actSub : th.muted, Fit(sub, 9, w - 88).c_str());
-        const char *sys = g.cps == 1 ? "CPS1" : g.cps == 3 ? "KONAMI" : g.cps == 4 ? "SEGA" : g.cps == 5 ? "CPS3" : g.cps == 6 ? "MSX2" : "CPS2";
+        const char *sys = g.cps == 8 ? "NEO GEO" : g.cps == 1 ? "CPS1" : g.cps == 3 ? "KONAMI" : g.cps == 4 ? "SEGA" : g.cps == 5 ? "CPS3" : g.cps == 7 ? "GBA" : g.cps == 6 ? "MSX2" : "CPS2";
         const float pw = PillW(sys, 9);
         Col pf, pt, pb;
         if (on) { pf = 0x1b1721ff; pt = 0xf3f1e8ff; pb = 0xffffff66; }
@@ -1524,13 +1524,9 @@ static void DrawScreenBox(int gi) {
         snprintf(b, sizeof b, "ADD ART: %s/art/%s/", g_home, kGames[gi].id);
         TextC(x + w / 2, y + h / 2 + 10, 10, 0xffffff99, b);
     }
-    if (g_logo.buf) {
-        const float s = std::min(130.0f / g_logo.w, 50.0f / g_logo.h);
-        Rect(x, y + h - g_logo.h * s - 8, g_logo.w * s + 16, g_logo.h * s + 8, 0x00000099);
-        Image(g_logo, x + 8, y + h - g_logo.h * s - 4, g_logo.w * s, g_logo.h * s);
-    }
+    // (the game's logo is no longer drawn over the picture's corner)
     const Game &g = kGames[gi];
-    Pill(x + 6, y + 6, g.cps == 1 ? "CPS-1" : g.cps == 3 ? "KONAMI" : g.cps == 4 ? "SEGA" : g.cps == 5 ? "CPS-3" : g.cps == 6 ? "MSX2" : "CPS-2", th.act, th.actText, 10);
+    Pill(x + 6, y + 6, g.cps == 8 ? "NEO GEO" : g.cps == 1 ? "CPS-1" : g.cps == 3 ? "KONAMI" : g.cps == 4 ? "SEGA" : g.cps == 5 ? "CPS-3" : g.cps == 7 ? "GBA" : g.cps == 6 ? "MSX2" : "CPS-2", th.act, th.actText, 10);
     char b[48];
     snprintf(b, sizeof b, "%s  %sP", g.year ? std::to_string(g.year).c_str() : "----", g.players);
     const float bw = PillW(b, 10);
@@ -1552,7 +1548,7 @@ static void DrawCard(int gi) {
     PillB(x + w - 108, y + 7, 98, 18, "INST. CARD", th.acc2, th.light ? 0xffffffff : 0x1c1a03ff, 0, 9);
     Rect(x + 10, y + 29, w - 20, 2, th.div);
     char b[48];
-    snprintf(b, sizeof b, "%s  *  %s  *  %sP", g.year ? std::to_string(g.year).c_str() : "----", g.cps == 3 ? "KONAMI" : g.cps == 4 ? "SEGA" : g.cps == 5 ? "CPS3" : g.cps == 1 ? "CPS1" : g.cps == 6 ? "MSX2" : "CPS2", g.players);
+    snprintf(b, sizeof b, "%s  *  %s  *  %sP", g.year ? std::to_string(g.year).c_str() : "----", g.cps == 8 ? "NEO GEO" : g.cps == 3 ? "KONAMI" : g.cps == 4 ? "SEGA" : g.cps == 5 ? "CPS3" : g.cps == 1 ? "CPS1" : g.cps == 7 ? "GBA" : g.cps == 6 ? "MSX2" : "CPS2", g.players);
     Text(x + 12, y + 35, 9, th.muted, b);
     const int nb = Buttons(g);
     const float dx = x + 10, dy = y + 54;
@@ -1570,13 +1566,7 @@ static void DrawCard(int gi) {
     }
     const float mx = nb == 6 ? x + 118 : x + 96;
     const float mw = x + w - 10 - mx;
-    for (int i = 0; i < g.nmoves && i < 4; i++) {
-        const float my = y + 54 + i * 21;
-        Panel(mx, my, mw, 19, th.row, th.row, th.div, 4);
-        Text(mx + 6, my + 4, 10, th.rowT, Fit(g.moves[i].name, 10, mw * 0.5f).c_str());
-        TextR(mx + mw - 6, my + 5, 9, th.light ? th.act : kPink2, Fit(g.moves[i].input, 9, mw * 0.5f - 8).c_str());
-    }
-    if (!g.nmoves) Text(mx + 6, y + 70, 10, th.muted, H("Press {x} for the game's details"));
+    Wrap(mx, y + 55, mw, 10, 13, th.rowT, g.desc, 5); // (the description, as far as it fits; all of it under {x})
 }
 
 static void PromptPill(float &x, float y, const char *btn, const char *what, int role) {
@@ -1595,24 +1585,24 @@ static void DrawFooter() {
     const float y = 436;
     if (g_device == 2) {
         PromptPill(x, y, "A/2", "START", 0);
-        PromptPill(x, y, "1", "MOVES", 1);
+        PromptPill(x, y, "1", "DETAILS", 1);
         PromptPill(x, y, "+", "TAB", 2);
         PromptPill(x, y, "-", "OPTIONS", 3);
     } else if (Psx()) {
         PromptPill(x, y, "CIRCLE", "START", 0);
-        PromptPill(x, y, "SQUARE", "MOVES", 1);
+        PromptPill(x, y, "SQUARE", "DETAILS", 1);
         PromptPill(x, y, "TRIANGLE", "FAV", 2);
         PromptPill(x, y, "L1/R1", "TAB", 2);
         PromptPill(x, y, "SELECT", "OPTIONS", 3);
     } else if (g_device == 3) {
         PromptPill(x, y, "E", "START", 0);
-        PromptPill(x, y, "A", "MOVES", 1);
+        PromptPill(x, y, "A", "DETAILS", 1);
         PromptPill(x, y, "B", "FAV", 2);
         PromptPill(x, y, "C/F", "TAB", 2);
         PromptPill(x, y, "CREDIT", "OPTIONS", 3);
     } else {
         PromptPill(x, y, "A", "START", 0);
-        PromptPill(x, y, "X", "MOVES", 1);
+        PromptPill(x, y, "X", "DETAILS", 1);
         PromptPill(x, y, "Y", "FAV", 2);
         PromptPill(x, y, "L/R", "TAB", 2);
         PromptPill(x, y, g_device == 1 ? "-" : "Z", "OPTIONS", 3);
@@ -1621,25 +1611,78 @@ static void DrawFooter() {
     PillB(572, y, 48, 20, vm, th.sub, th.ink, th.subB, 11);
 }
 
+// games with an arranged soundtrack pack on the card: the pack's file (in the data folder), and what the pack is called
+struct OstPack { const char *id, *file, *label; };
+static const OstPack kOst[] = {
+    {"ghouls", "ghouls_x68k_midi.cpk", "X68000 MIDI"},
+    {"daimakair", "ghouls_x68k_midi.cpk", "X68000 MIDI"},
+    {"ffex", "ffight_arrange.cpk", "ARRANGED"},
+    {"dstlkcex", "vampire_ex.cpk", "ARRANGED"},
+    {"nw2arr", "vampire_arrange.cpk", "ARRANGED"},
+    {"vsav_arrange", "vampire_arrange.cpk", "ARRANGED"},
+};
+static const OstPack *OstFor(const Game &g) {
+    for (const OstPack &o : kOst)
+        if (!strcmp(o.id, g.id)) return &o;
+    return nullptr;
+}
+static bool HasOst(int gi) {
+    const OstPack *o = OstFor(kGames[gi]);
+    if (!o) return false;
+    char path[160];
+    snprintf(path, sizeof path, "%s/%s", g_home, o->file);
+    struct stat st;
+    return stat(path, &st) == 0;
+}
+static int g_ostSel; // 0 the enhanced soundtrack, 1 the original arcade music (sd:/cps2/<rom set>.ost: the game reads it)
+static void LoadOst(const Game &g) {
+    char path[128];
+    snprintf(path, sizeof path, HP("/%s.ost"), g.romset);
+    int v;
+    g_ostSel = 0;
+    if (FILE *f = fopen(path, "r")) {
+        if (fscanf(f, "%d", &v) == 1 && v == 1) g_ostSel = 1;
+        fclose(f);
+    }
+}
+static void SaveOst(const Game &g) {
+    char path[128];
+    snprintf(path, sizeof path, HP("/%s.ost"), g.romset);
+    if (FILE *f = fopen(path, "w")) {
+        fprintf(f, "%d\n", g_ostSel);
+        fclose(f);
+    }
+}
+static void DrawOst(int gi) {
+    const CabTheme &th = T();
+    const OstPack *o = OstFor(kGames[gi]);
+    Dim(th.light ? 0x0f141cc0 : 0x000000c8);
+    Panel(150, 160, 340, 170, th.panel, Mix(th.panel, th.shell, 128), th.act, 8);
+    TextC(320, 174, 14, th.ink, "SOUNDTRACK");
+    TextC(320, 194, 10, th.muted, Fit(kGames[gi].name, 10, 310).c_str());
+    char b[48];
+    for (int i = 0; i < 2; i++) {
+        const bool on = g_ostSel == i;
+        const float y = 214 + i * 40;
+        Panel(176, y, 288, 32, on ? th.act : th.sub, on ? th.act : th.sub, on ? th.actText : th.subB, 6);
+        if (i == 0) snprintf(b, sizeof b, "ENHANCED  (%s)", o ? o->label : "");
+        else snprintf(b, sizeof b, "ORIGINAL ARCADE MUSIC");
+        TextC(320, y + 10, 12, on ? th.actText : th.ink, b);
+    }
+    TextC(320, 304, 10, th.muted, H("{a}: PLAY   {b}: BACK"));
+}
+
 static void DrawMoves(int gi) {
     const CabTheme &th = T();
     const Game &g = kGames[gi];
     Dim(th.light ? 0x0f141cc0 : 0x000000c8);
     Panel(110, 84, 420, 300, th.panel, Mix(th.panel, th.shell, 128), th.act, 8);
-    Pill(124, 96, g.cps == 1 ? "CPS-1 HARDWARE" : g.cps == 3 ? "KONAMI HARDWARE" : g.cps == 4 ? "SEGA MULTI 32 HARDWARE" : g.cps == 5 ? "CPS-3 HARDWARE" : g.cps == 6 ? "MSX2 HARDWARE" : "CPS-2 HARDWARE", th.act, th.actText, 10);
+    Pill(124, 96, g.cps == 8 ? "NEO GEO MVS HARDWARE" : g.cps == 1 ? "CPS-1 HARDWARE" : g.cps == 3 ? "KONAMI HARDWARE" : g.cps == 4 ? (!strcmp(g.id, "segasonic") ? "SEGA SYSTEM 32 HARDWARE" : "SEGA MULTI 32 HARDWARE") : g.cps == 5 ? "CPS-3 HARDWARE" : g.cps == 7 ? "GAME BOY ADVANCE EMULATOR" : g.cps == 6 ? "MSX2 HARDWARE" : "CPS-2 HARDWARE", th.act, th.actText, 10);
     char b[96];
     snprintf(b, sizeof b, "%s  (%s)", g.name, g.year ? std::to_string(g.year).c_str() : "----");
     Text(124, 116, 18, th.ink, Fit(b, 18, 392).c_str());
-    Text(124, 140, 10, th.muted, g.cps == 1 ? "68000  *  YM2151 + OKI MSM6295" : g.cps == 3 ? "053248 CPU  *  Z80 + YM2151 + K053260" : g.cps == 4 ? "NEC V70  *  Z80 + YM3438 + MultiPCM" : g.cps == 5 ? "SH-2 @ 25MHz  *  CPS-3 PCM sound" : g.cps == 6 ? "Z80 @ 3.58MHz  *  V9938 + PSG" : "68000 @ 16MHz  *  Z80 + QSound");
-    float y = Wrap(124, 160, 392, 12, 16, th.rowT, g.desc, 4) + 6;
-    Text(124, y, 11, th.act, "SIGNATURE COMMANDS");
-    y += 20;
-    for (int i = 0; i < g.nmoves; i++) {
-        Rect(124, y - 2, 392, 20, i % 2 ? th.row : th.sub);
-        Text(130, y + 1, 12, th.rowT, Fit(g.moves[i].name, 12, 200).c_str());
-        TextR(510, y + 1, 11, th.act, Fit(g.moves[i].input, 11, 170).c_str());
-        y += 22;
-    }
+    Text(124, 140, 10, th.muted, g.cps == 8 ? "68000 @ 12MHz  *  Z80 + YM2610" : g.cps == 1 ? "68000  *  YM2151 + OKI MSM6295" : g.cps == 3 ? "053248 CPU  *  Z80 + YM2151 + K053260" : g.cps == 4 ? (!strcmp(g.id, "segasonic") ? "NEC V60  *  Z80 + 2 x YM3438 + RF5C68" : "NEC V70  *  Z80 + YM3438 + MultiPCM") : g.cps == 5 ? "SH-2 @ 25MHz  *  CPS-3 PCM sound" : g.cps == 7 ? "mGBA 0.10.5  *  ARM7TDMI @ 16.8MHz" : g.cps == 6 ? "Z80 @ 3.58MHz  *  V9938 + PSG" : "68000 @ 16MHz  *  Z80 + QSound");
+    Wrap(124, 160, 392, 12, 16, th.rowT, g.desc, 12);
     TextC(320, 362, 10, th.muted, H("{b}: BACK"));
 }
 
@@ -1838,8 +1881,19 @@ static const CreditLine kCredits[] = {
     {' ', ""},
     {'h', "THE ARCADE PORTS THIS IS BUILT ON"},
     {'t', "CPS recompiler and runtime (cps2recomp): Tommy McLeroy."},
-    {'t', "The Simpsons, TMNT and Out Runners decompilations and ports: cheviman."},
     {'t', "Street Fighter III: 3rd Strike (3SX), from 3s-decomp: Crowded Street."},
+    {' ', ""},
+    {'h', "MGBA"},
+    {'t', "Game Boy Advance emulation is mGBA 0.10.5 by endrift (Vicki Pfau) and contributors, run unchanged from the official Wii release (MPL 2.0)."},
+    {'t', "mgba.io"},
+    {' ', ""},
+    {'h', "ARCADE ATAVISM"},
+    {'t', "Final Fight Anniversary Edition (CPS-2) is the work of grego2d, Gnawtor and griefspammer of Arcade Atavism: QSound, three players, new palettes, no flicker and the settings screens are all theirs. You make its ROM yourself with their installer."},
+    {'t', "patreon.com/arcade_atavism"},
+    {' ', ""},
+    {'h', "CHEVIMAN"},
+    {'t', "The Simpsons, Teenage Mutant Ninja Turtles and Out Runners are cheviman's decompiled-to-C ports. Astro Arcade runs them on the Wii through big-endian builds of his code, so those games are his work."},
+    {'t', "github.com/cheviman (simpsons-port, tmnt-port)"},
     {' ', ""},
     {'h', "THANKS TO"},
     {'t', "MAME: the CPS-2 cipher (Andreas Naive, Nicola Salmoria, Paul Leaman, Charles MacDonald) and its CPS-1 and CPS-2 hardware documentation."},
@@ -1957,7 +2011,7 @@ static void DrawVideo() {
 }
 
 // ---- the game's options (its DIP switches, by name) and presets
-static int NCh(const Opt &o) { int n = 0; while (n < 8 && o.ch[n].label) n++; return n; }
+static int NCh(const Opt &o) { int n = 0; while (n < 16 && o.ch[n].label) n++; return n; }
 static int OptVal(const Opt &o, const u8 *dip) { return (dip[o.bank] >> o.lo) & ((1 << (o.hi - o.lo + 1)) - 1); }
 static void SetOpt(const Opt &o, u8 *dip, int v) {
     const int m = ((1 << (o.hi - o.lo + 1)) - 1) << o.lo;
@@ -2187,6 +2241,29 @@ static bool Ios58Present() {
     free(t);
     return found;
 }
+static void StartGame(int gi) {
+    char path[128];
+    WriteCfg();
+    WriteFav(gi);
+    snprintf(path, sizeof path, HP("/games/%s.dol"), kGames[gi].id);
+    Loading(kGames[gi].name);
+    Log(path);
+    MusicStop();
+    AudioDown();
+    NetStop();
+    SlotLed(false);
+    astropad::Stop(); // (let the pad go before the game starts: a read left waiting would write into the game)
+    g_hoXfb = VIDEO_GetCurrentFramebuffer();
+    const char *err = BootDol(path, ArenaAlloc);
+    AudioUp();
+    if (IOS_GetVersion() == 58) astropad::Start(); // (the game did not start: the pad again)
+    MusicStart();
+    char b[160];
+    snprintf(b, sizeof b, "COULD NOT START: %s", err);
+    Log(b);
+    Toast(b);
+    VIDEO_SetBlack(FALSE);
+}
 int main() {
     const int iosWas = IOS_GetVersion(); // (IOS 58 has the USB 2.0 driver: if the channel started this on another IOS, it is reloaded, before the SD card is opened)
     int iosRet = 0;
@@ -2275,7 +2352,7 @@ int main() {
         else if (p & (kL | kR)) Sfx(3);
         else if (p & kA) Sfx(1);
         else if (p & kB) Sfx(2);
-        if (overlay == 0 && gi >= 0 && g_inst[gi] && (p & (kA | kStartB))) usleep(700000);
+        if (overlay == 0 && gi >= 0 && g_inst[gi] && (p & (kA | kStartB)) && !HasOst(gi)) usleep(700000);
         if (overlay == 0) {
             if ((p & kDown) && !g_list.empty()) {
                 g_sel = (g_sel + 1) % (int)g_list.size();
@@ -2298,7 +2375,7 @@ int main() {
             if (gi >= 0 && (p & kY) && g_device != 2) {
                 g_fav[gi] = !g_fav[gi];
                 WriteFav(-1);
-                if (g_tab == 7) Rebuild();
+                if (g_tab == 8) Rebuild();
             }
             if (gi >= 0 && (p & kX)) overlay = 1;
             if (p & kTest) {
@@ -2314,28 +2391,11 @@ int main() {
                     char b[160];
                     snprintf(b, sizeof b, "NOT INSTALLED: build it with  GAME=%s wii/build.sh", kGames[gi].id);
                     Toast(b);
+                } else if (HasOst(gi)) {
+                    LoadOst(kGames[gi]);
+                    overlay = 7;
                 } else {
-                    char path[128];
-                    WriteCfg();
-                    WriteFav(gi);
-                    snprintf(path, sizeof path, HP("/games/%s.dol"), kGames[gi].id);
-                    Loading(kGames[gi].name);
-                    Log(path);
-                    MusicStop();
-                    AudioDown();
-                    NetStop();
-                    SlotLed(false);
-                    astropad::Stop(); // (let the pad go before the game starts: a read left waiting would write into the game)
-                    g_hoXfb = VIDEO_GetCurrentFramebuffer();
-                    const char *err = BootDol(path, ArenaAlloc);
-                    AudioUp();
-                    if (IOS_GetVersion() == 58) astropad::Start(); // (the game did not start: the pad again)
-                    MusicStart();
-                    char b[160];
-                    snprintf(b, sizeof b, "COULD NOT START: %s", err);
-                    Log(b);
-                    Toast(b);
-                    VIDEO_SetBlack(FALSE);
+                    StartGame(gi);
                 }
             }
         } else if (overlay == 5) {
@@ -2444,6 +2504,15 @@ int main() {
                 WriteCfg();
                 overlay = 0;
             }
+        } else if (overlay == 7) {
+            if (p & (kLeft | kRight | kUp | kDown)) g_ostSel = !g_ostSel;
+            if (p & kB) overlay = 0;
+            if ((p & (kA | kStartB)) && gi >= 0) {
+                SaveOst(kGames[gi]);
+                overlay = 0;
+                usleep(400000);
+                StartGame(gi);
+            }
         } else if (overlay == 6) {
             if (p & kDown) g_vidSel = (g_vidSel + 1) % 5;
             if (p & kUp) g_vidSel = (g_vidSel + 4) % 5;
@@ -2507,6 +2576,7 @@ int main() {
         }
         DrawFooter();
         if (overlay == 1 && gi >= 0) DrawMoves(gi);
+        if (overlay == 7 && gi >= 0) DrawOst(gi);
         if (overlay == 3 || overlay == 4) {
             if (gi >= 0) DrawTest(gi);
             DrawAssign();

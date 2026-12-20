@@ -240,6 +240,11 @@ namespace {
         set.key[0] = (static_cast<uint32_t>(decoded[0]) << 16) | decoded[1];
         set.key[1] = (static_cast<uint32_t>(decoded[2]) << 16) | decoded[3];
         set.encryptedEnd = (((~decoded[9] & 0x3FFu) << 14) | 0x3FFF) + 1;
+        // A "phoenix" (dead or suicided board's) key, every bit set: MAME takes the enciphered range as FF0000-FFFFFF,
+        // past the program ROM, so nothing in it is enciphered (the community's CPS-2 sets made from scratch use one)
+        if (decoded[9] == 0xFFFF) {
+            set.encryptedEnd = 0;
+        }
         return true;
     }
     // A file of the set to read a piece at a time: its stored zip entry (read from the archive as asked), or the loose file
@@ -498,6 +503,9 @@ RomList ParseRomList(const char *program, const char *graphics, const char *soun
             if (word.rfind("pairs=", 0) == 0) {
                 list.board.programPairs = atoi(word.c_str() + 6);
             }
+            if (word == "output_mirror") {
+                list.board.outputMirror = true;
+            }
         }
     }
     if (list.board.cps1) {
@@ -660,9 +668,26 @@ bool LoadRomSet(const std::string &path, const RomList &list, RomSet &set, std::
     auto readProgram = [&](const std::vector<RomFile> &program, const std::vector<RomFile> &key, std::string &why) {
         set.program.clear();
         for (size_t n = 0; n < program.size(); n++) {
+            // (two joined files: the words' even bytes, then their odd ones, as board's pairs=N has the game's own set's)
             if (!program[n].parts.empty()) {
-                why = "game.cfg: the program's files are not joined with '+' (a pair of byte-wide files: board's pairs=N)";
-                return false;
+                std::vector<uint8_t> odd;
+                if (program[n].parts.size() != 2) {
+                    why = "game.cfg: the program joins files only in pairs";
+                    return false;
+                }
+                if (!ReadFile(folder, program[n].parts[0], data, why)) {
+                    return false;
+                }
+                odd.swap(data);
+                if (!ReadFile(folder, program[n].parts[1], data, why)) {
+                    return false;
+                }
+                odd.swap(data); // (data: the even bytes)
+                for (size_t i = 0; i < data.size() && i < odd.size(); i++) {
+                    set.program.push_back(data[i]);
+                    set.program.push_back(odd[i]);
+                }
+                continue;
             }
             if (!ReadFile(folder, program[n], data, why)) {
                 return false;

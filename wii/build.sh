@@ -35,6 +35,15 @@ X
 else
   make GAME="$GAME" -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)" OPT="${OPT:--O2}" > /tmp/cps2build.log 2>&1 || { grep -m3 -B2 -A12 -E 'error|Error' /tmp/cps2build.log | cut -c1-260; echo "BUILD FAILED (log: /tmp/cps2build.log)"; exit 1; }
   tail -1 /tmp/cps2build.log
+  python3 - "build-$GAME/boot.dol" <<'PY' || { echo "TOO BIG FOR THE WII: not copied. Build with  OPT=-Os GAME=$GAME bash wii/build.sh"; exit 1; }
+import struct,sys
+d=open(sys.argv[1],'rb').read()
+adr=struct.unpack('>18I',d[72:144]); sz=struct.unpack('>18I',d[144:216])
+bss,bsz=struct.unpack('>II',d[216:224])
+end=max([a+n for a,n in zip(adr,sz) if n]+[bss+bsz]); lim=0x81800000
+print("dol %d bytes, ends at %08x (limit %08x)"%(len(d),end,lim))
+sys.exit(0 if end<=lim-0x20000 else 1)
+PY
   mkdir -p "$STAGE/cps2/games"; cp build-"$GAME"/boot.dol "$STAGE/cps2/games/$GAME.dol"
   echo "built game: $STAGE/cps2/games/$GAME.dol"
   if [ -d "$SD" ]; then mkdir -p "$SD/cps2/games" && cp build-"$GAME"/boot.dol "$SD/cps2/games/$GAME.dol" && echo "copied to WII SD (cps2/games/$GAME.dol)"; else echo "WII SD not plugged in"; fi

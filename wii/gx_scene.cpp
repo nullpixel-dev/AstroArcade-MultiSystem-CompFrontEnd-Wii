@@ -199,7 +199,7 @@ void GxSceneRender(const Scene &scene, TileCache &cache, const uint32_t *palette
     GX_SetColorUpdate(GX_TRUE);
     GX_SetTexCopySrc(0, yOff, kW, kH);
     GX_SetTexCopyDst(kW, kH, GX_TF_RGB565, GX_FALSE);
-    GX_CopyTex(texbuf, GX_FALSE);
+    GX_CopyTex(texbuf, GX_TRUE); // (and clear what was drawn: a rotated picture does not cover the screen, and the scene would show beside it)
     GX_PixModeSync();
 
     // the state the main loop's scaled quad is drawn in

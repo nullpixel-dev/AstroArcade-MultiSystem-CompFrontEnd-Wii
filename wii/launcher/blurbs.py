@@ -1,5 +1,5 @@
 # Years, blurbs and signature moves for the launcher's info screen (games without an entry get a plain line)
-YEARS = {"avsp": 1994, "cybots": 1995, "dimahoo": 2000, "dino": 1993, "dstlk": 1994, "gigawing": 1999, "hsf2": 2004, "msh": 1995,
+YEARS = {"armwar": 1994, "captcomm": 1991, "ffightae": 2022, "daimakair": 1988, "mbombrd": 1993, "ringdest": 1994, "slammast": 1993, "avsp": 1994, "cybots": 1995, "dimahoo": 2000, "dino": 1993, "dstlk": 1994, "gigawing": 1999, "hsf2": 2004, "msh": 1995,
          "mshvsf": 1997, "mvsc": 1998, "nwarr": 1995, "pocket_fighter": 1997, "progear": 2001, "punisher": 1993, "puzzle_fighter": 1996,
          "sf2": 1991, "sf2ce": 1992, "sf2hf": 1992, "sf2hf_csl": 1992, "sf2hf_cslr": 1992, "sfa": 1995, "sfa2": 1996, "sfa3": 1998,
          "sfz2al": 1996, "ssf2": 1993, "ssf2t": 1994, "vampire_savior": 1997, "vhunt2": 1997, "vsav2": 1997, "vsav_definitive": 1997,
@@ -21,6 +21,20 @@ BLURBS = {
    "moves": [("Soul Fist", "Down, Fwd + Punch"), ("Chain Combo", "Light, Medium, Heavy"), ("EX Special", "Special + two buttons")]},
  "avsp": {"desc": "Predator Warrior, Predator Hunter, Major Schaefer and Linn Kurosawa fight to end a Xenomorph infestation.",
    "moves": [("Ranged Attack", "Shoot button"), ("Rising Slash", "Down, Up + Attack"), ("Smart-Bomb Pulse", "Attack + Jump")]},
+ "armwar": {"desc": "Capcom's mech beat-'em-up: up to four pilots in giant fighting machines battle through ruined cities, merging parts into new forms.",
+   "moves": [("Attack", "Attack button"), ("Jump", "Jump button"), ("Weapon", "Weapon button")]},
+ "captcomm": {"desc": "Captain Commando, Ginzu, Mack and Baby Head fight Scumocide's gang across a futuristic Metro City, up to four players at once.",
+   "moves": [("Attack", "Attack button"), ("Jump", "Jump button"), ("Special", "Attack + Jump")]},
+ "slammast": {"desc": "Capcom's 1993 pro-wrestling brawler: Haggar and a roster of grapplers fight in the ring and out of it, up to four at once.",
+   "moves": [("Attack", "Attack button"), ("Jump", "Jump button"), ("Grapple", "Close in + Attack")]},
+ "mbombrd": {"desc": "Muscle Bomber Duo: Ultimate Team Battle, Capcom's tag-team wrestling brawler, up to four players at once.",
+   "moves": [("Attack", "Attack button"), ("Jump", "Jump button"), ("Tag Partner", "Tag in")]},
+ "ringdest": {"desc": "Ring of Destruction: Slammasters II, Capcom's one-on-one wrestling fighter with a roster of Slam Masters.",
+   "moves": [("Punch", "Punch buttons"), ("Kick", "Kick buttons"), ("Throw", "Close in + Punch")]},
+ "daimakair": {"desc": "The Japanese release of Ghouls 'n Ghosts, Daimakaimura (resale version): Arthur fights through demon-filled stages to save the princess.",
+   "moves": [("Fire", "Fire button"), ("Jump", "Jump button"), ("Armor", "Pick up armor")]},
+ "ffightae": {"desc": "Arcade Atavism's Final Fight Anniversary Edition for the CPS-2: QSound stereo, three players with a palette each, no sprite flicker or slowdown, randomised enemy colours and names, friendly fire and settings on a software DIP screen, and re-recorded three-player demos.",
+   "moves": [("Attack", "Attack button"), ("Jump", "Jump button"), ("Special", "Attack + Jump")]},
  "progear": {"desc": "A CAVE steampunk shooter where enemy bullets turn into showers of jewels.",
    "moves": [("Rapid Shot", "Tap Fire"), ("Focus Laser", "Hold Fire"), ("Jewel Cancel Bomb", "Bomb button")]},
  "sf2": {"desc": "The 1991 original that started the fighting-game boom: eight World Warriors and four bosses.",
@@ -76,3 +90,5 @@ BLURBS["sfa3max"] = dict(BLURBS.get("sfa3", {}), desc="Street Fighter Alpha 3 MA
 YEARS["sfa3max"] = YEARS.get("sfa3", 1998)
 BLURBS["dstlkcex"] = dict(BLURBS.get("dstlk", {}), desc="Darkstalkers Chronicle EX puts all five Darkstalkers arcade games in one: each with its own stages, music, endings and fighters, with the collection's recorded scenes and music. Arcade Patches rc1.")
 YEARS["dstlkcex"] = 1994
+BLURBS["hsf2ex"] = dict(BLURBS.get("hsf2", {}), desc="Hyper Street Fighter II EX puts every Street Fighter II's arcade mode in one, from World Warrior to Ultra, with Evil Ryu, Violent Ken, Shin and Ten Akuma, every stage, and a console mode with Versus and Training. Arcade Patches rc1.")
+YEARS["hsf2ex"] = 2026

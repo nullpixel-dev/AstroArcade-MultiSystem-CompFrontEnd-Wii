@@ -15,20 +15,41 @@
 
 namespace astropad {
 enum { kUp = 1, kDown = 2, kLeft = 4, kRight = 8, kB1 = 16, kB2 = 32, kB3 = 64, kB4 = 128, kB5 = 256, kB6 = 512, kStart = 1024, kCoin = 2048, kHome = 4096 };
-static s32 g_fd = -1;
-static int g_pid;
-static int g_epOut = 0x01;
-static volatile int g_err; // the last read that failed
-static volatile int g_okReads;
-static int g_ep = 0x81, g_epSize = 64; // the interrupt IN endpoint (read from the device's descriptors)
-static char g_epInfo[96];
-static int g_kind; // 0 = Astro City Mini, 1 = 8BitDo Pro 2 (D-input switch position, USB 2DC8:3010)
-static bool g_started, g_found;
-static volatile bool g_run;
-static volatile unsigned g_bits;
-static volatile int g_reports;
-static unsigned char g_raw[16];
-static lwp_t g_thr;
+// Two pads at most (the first two that are found). Everything with the old g_ names is the first pad's, as before; the
+// second is g_pad[1] (Found(1), Bits(1)).
+struct Pad {
+    s32 fd = -1;
+    int pid = 0;
+    int epOut = 0x01;
+    volatile int err = 0; // the last read that failed
+    volatile int okReads = 0;
+    int ep = 0x81, epSize = 64; // the interrupt IN endpoint (read from the device's descriptors)
+    char epInfo[96] = {};
+    int kind = 0; // 0 = Astro City Mini, 1 = 8BitDo Pro 2 (D-input switch position, USB 2DC8:3010), 2.. the others
+    bool found = false;
+    volatile bool run = false;
+    volatile unsigned bits = 0;
+    volatile int reports = 0;
+    unsigned char raw[16] = {};
+    lwp_t thr = 0;
+    s32 deviceId = -1;
+};
+enum { kPads = 2 };
+static Pad g_pad[kPads];
+static s32 &g_fd = g_pad[0].fd;
+static int &g_pid = g_pad[0].pid;
+static int &g_epOut = g_pad[0].epOut;
+static volatile int &g_err = g_pad[0].err;
+static volatile int &g_okReads = g_pad[0].okReads;
+static int &g_ep = g_pad[0].ep;
+static int &g_epSize = g_pad[0].epSize;
+static char (&g_epInfo)[96] = g_pad[0].epInfo;
+static int &g_kind = g_pad[0].kind;
+static bool &g_found = g_pad[0].found;
+static volatile unsigned &g_bits = g_pad[0].bits;
+static volatile int &g_reports = g_pad[0].reports;
+static unsigned char (&g_raw)[16] = g_pad[0].raw;
+static bool g_started;
 static usb_device_entry g_list[8] ATTRIBUTE_ALIGN(32);
 
 // 8BitDo Pro 2, D-input (from its HID descriptor): report ID 03, then [1] hat (low nibble, 0 up .. 7 up-left, 8+ none),
@@ -200,14 +221,14 @@ static unsigned DecodeXone(const unsigned char *r) {
     if (r[4] & 0x08) b |= kCoin;                     // view
     return b;
 }
-static unsigned Decode(const unsigned char *r) {
-    if (g_kind == 7) return DecodeXone(r);
-    if (g_kind == 6) return DecodeHori(r);
-    if (g_kind == 5) return DecodePsx(r);
-    if (g_kind == 4) return DecodePokken(r);
-    if (g_kind == 3) return DecodeSwitch(r);
-    if (g_kind == 2) return DecodeXin(r);
-    if (g_kind == 1) return DecodePro2(r);
+static unsigned Decode(int kind, const unsigned char *r) {
+    if (kind == 7) return DecodeXone(r);
+    if (kind == 6) return DecodeHori(r);
+    if (kind == 5) return DecodePsx(r);
+    if (kind == 4) return DecodePokken(r);
+    if (kind == 3) return DecodeSwitch(r);
+    if (kind == 2) return DecodeXin(r);
+    if (kind == 1) return DecodePro2(r);
     unsigned b = 0;
     if (r[3] < 0x40) b |= kLeft;
     if (r[3] > 0xC0) b |= kRight;
@@ -223,39 +244,41 @@ static unsigned Decode(const unsigned char *r) {
     if (r[6] & 0x10) b |= kCoin;
     return b;
 }
-static void *Thread(void *) {
+static void *Thread(void *arg) {
+    Pad &p = *static_cast<Pad *>(arg);
     unsigned char *buf = (unsigned char *)memalign(32, 64);
-    if (g_kind == 3) { // the Pro Controller will not send anything until it is talked to
+    if (p.kind == 3) { // the Pro Controller will not send anything until it is talked to
         static const unsigned char hs[5][2] = {{0x80, 0x01}, {0x80, 0x02}, {0x80, 0x03}, {0x80, 0x02}, {0x80, 0x04}};
-        for (int i = 0; i < 5 && g_run; i++) {
+        for (int i = 0; i < 5 && p.run; i++) {
             memset(buf, 0, 64);
             buf[0] = hs[i][0]; buf[1] = hs[i][1];
-            USB_WriteIntrMsg(g_fd, (u8)g_epOut, 64, buf);
+            USB_WriteIntrMsg(p.fd, (u8)p.epOut, 64, buf);
             usleep(150000); // (the answers are read, and logged, by the loop below)
         }
         // output report 01: rumble off, sub-command 03 (input report mode) = 30 (the full, standard report)
         memset(buf, 0, 64);
         buf[0] = 0x01; buf[2] = 0x00; buf[3] = 0x01; buf[4] = 0x40; buf[5] = 0x40; buf[6] = 0x00; buf[7] = 0x01; buf[8] = 0x40; buf[9] = 0x40;
         buf[10] = 0x03; buf[11] = 0x30;
-        USB_WriteIntrMsg(g_fd, (u8)g_epOut, 64, buf);
+        USB_WriteIntrMsg(p.fd, (u8)p.epOut, 64, buf);
     }
-    if (g_kind == 7) { // (the Xbox One pad stays silent until it is told to start)
+    if (p.kind == 7) { // (the Xbox One pad stays silent until it is told to start)
         memset(buf, 0, 64);
         for (int i = 0; i < 4; i++) {
             buf[0] = 0x05; buf[1] = 0x20; buf[2] = (u8)i; buf[3] = 0x01; buf[4] = 0x00;
-            USB_WriteIntrMsg(g_fd, (u8)g_epOut, 5, buf);
+            USB_WriteIntrMsg(p.fd, (u8)p.epOut, 5, buf);
             usleep(100000);
         }
     }
-    while (g_run && g_fd >= 0) {
+    const int kind = p.kind;
+    while (p.run && p.fd >= 0) {
         memset(buf, 0, 64);
-        const s32 r = USB_ReadIntrMsg(g_fd, (u8)g_ep, (u16)g_epSize, buf);
-        if (r < 0) g_err = r; else g_okReads = g_okReads + 1;
-        if (r > 0 && g_kind >= 1) memcpy(g_raw, buf, 16); // (so the log shows what the pad says, whatever it is)
-        if (r >= 7 && (g_kind == 0 || (g_kind == 1 && buf[0] == 3 && r >= 10) || (g_kind == 2 && r >= 14 && buf[0] == 0 && buf[1] == 0x14) || (g_kind == 3 && r >= 12 && buf[0] == 0x30) || (g_kind == 4 && r >= 8) || (g_kind == 5 && r >= 7 && buf[0] == 1) || (g_kind == 6 && r >= 8) || (g_kind == 7 && r >= 14 && buf[0] == 0x20))) {
-            memcpy(g_raw, buf, 16);
-            g_bits = Decode(buf);
-            g_reports = g_reports + 1;
+        const s32 r = USB_ReadIntrMsg(p.fd, (u8)p.ep, (u16)p.epSize, buf);
+        if (r < 0) p.err = r; else p.okReads = p.okReads + 1;
+        if (r > 0 && kind >= 1) memcpy(p.raw, buf, 16); // (so the log shows what the pad says, whatever it is)
+        if (r >= 7 && (kind == 0 || (kind == 1 && buf[0] == 3 && r >= 10) || (kind == 2 && r >= 14 && buf[0] == 0 && buf[1] == 0x14) || (kind == 3 && r >= 12 && buf[0] == 0x30) || (kind == 4 && r >= 8) || (kind == 5 && r >= 7 && buf[0] == 1) || (kind == 6 && r >= 8) || (kind == 7 && r >= 14 && buf[0] == 0x20))) {
+            memcpy(p.raw, buf, 16);
+            p.bits = Decode(kind, buf);
+            p.reports = p.reports + 1;
         } else {
             usleep(20000);
         }
@@ -264,16 +287,16 @@ static void *Thread(void *) {
     return nullptr;
 }
 static char g_status[64] = "not started";
+static char g_status2[64] = "not started"; // (the second pad's)
 static bool g_usbUp;
-static unsigned g_lastTry;
-// One look for the pad among the USB devices (it takes IOS a moment after USB_Initialize to see what is plugged in, so
-// this is tried again, by Poll(), until the pad shows up).
-static bool TryOnce() {
-    u8 cnt = 0;
-    memset(g_list, 0, sizeof g_list);
-    const s32 rl = USB_GetDeviceList(g_list, 8, 0, &cnt);
-    if (rl < 0) { snprintf(g_status, sizeof g_status, "device list failed (%d)", (int)rl); return false; }
+static unsigned g_lastTry, g_startMs;
+// Opens the first of the listed devices that is a pad and is not one already open, into slot `slot`; false if there is none.
+static bool OpenInto(int slot, int cnt, char *status, size_t statusSize) {
+    Pad &p = g_pad[slot];
     for (int i = 0; i < cnt && i < 8; i++) {
+        bool taken = false;
+        for (int o = 0; o < kPads; o++) if (o != slot && g_pad[o].found && g_pad[o].deviceId == g_list[i].device_id) taken = true;
+        if (taken) continue;
         const bool astro = g_list[i].vid == 0x0CA3 && g_list[i].pid == 0x0027;
         const bool pro2 = g_list[i].vid == 0x2DC8; // the Pro 2 (3010), and any other 8BitDo (the M30 2.4G receiver) as a test
         const bool xin = (g_list[i].vid == 0x045E && g_list[i].pid == 0x028E) || (g_list[i].vid == 0x0F0D && g_list[i].pid == 0x01E0); // (+ the HORI pad in PC mode) // (an Xbox 360 pad, or the M30 receiver in X mode)
@@ -283,78 +306,112 @@ static bool TryOnce() {
         const bool hori = (g_list[i].vid == 0x0F0D && g_list[i].pid == 0x0202) || (g_list[i].vid == 0x20D6 && g_list[i].pid == 0xA710); // (the HORI pad in Switch mode, and the Mayflash Magic-NS: the same 8-byte report)
         const bool xone = g_list[i].vid == 0x045E && (g_list[i].pid == 0x0B12 || g_list[i].pid == 0x02EA || g_list[i].pid == 0x02FF); // (Xbox Series / One S / One)
         if (!astro && !pro2 && !xin && !sw && !pk && !psx && !hori && !xone) continue;
-        g_kind = xone ? 7 : hori ? 6 : psx ? 5 : pk ? 4 : sw ? 3 : xin ? 2 : pro2 ? 1 : 0;
-        g_pid = g_list[i].pid;
-        const s32 ro = USB_OpenDevice(g_list[i].device_id, g_list[i].vid, g_list[i].pid, &g_fd);
-        if (ro < 0) { g_fd = -1; snprintf(g_status, sizeof g_status, "open failed (%d)", (int)ro); return false; }
-        g_ep = 0x81; g_epSize = 64; g_epOut = 0x01;
-        if (g_kind == 7) { g_ep = 0x82; g_epSize = 64; g_epOut = 0x02; } // (the Series pad's endpoints, if its descriptors cannot be read)
-        snprintf(g_epInfo, sizeof g_epInfo, "no descriptors");
+        p.kind = xone ? 7 : hori ? 6 : psx ? 5 : pk ? 4 : sw ? 3 : xin ? 2 : pro2 ? 1 : 0;
+        p.pid = g_list[i].pid;
+        const s32 ro = USB_OpenDevice(g_list[i].device_id, g_list[i].vid, g_list[i].pid, &p.fd);
+        if (ro < 0) { p.fd = -1; snprintf(status, statusSize, "open failed (%d)", (int)ro); return false; }
+        p.deviceId = g_list[i].device_id;
+        p.ep = 0x81; p.epSize = 64; p.epOut = 0x01;
+        if (p.kind == 7) { p.ep = 0x82; p.epSize = 64; p.epOut = 0x02; } // (the Series pad's endpoints, if its descriptors cannot be read)
+        snprintf(p.epInfo, sizeof p.epInfo, "no descriptors");
         {
             usb_devdesc dd;
             bool picked = false, pickedOut = false;
-            if (USB_GetDescriptors(g_fd, &dd) >= 0) {
-                g_epInfo[0] = 0;
+            if (USB_GetDescriptors(p.fd, &dd) >= 0) {
+                p.epInfo[0] = 0;
                 for (int c = 0; c < dd.bNumConfigurations && dd.configurations; c++)
                     for (int n = 0; n < dd.configurations[c].bNumInterfaces; n++) {
                         const usb_interfacedesc &id = dd.configurations[c].interfaces[n];
                         for (int e = 0; e < id.bNumEndpoints; e++) {
                             const usb_endpointdesc &ed = id.endpoints[e];
                             char t[32]; snprintf(t, sizeof t, "if%d ep%02X a%d s%d; ", (int)id.bInterfaceNumber, ed.bEndpointAddress, ed.bmAttributes, ed.wMaxPacketSize);
-                            if (strlen(g_epInfo) + strlen(t) < sizeof g_epInfo) strcat(g_epInfo, t);
-                            if (g_kind >= 1 && !pickedOut && !(ed.bEndpointAddress & 0x80) && (ed.bmAttributes & 3) == 3) { pickedOut = true; g_epOut = ed.bEndpointAddress; }
-                            if (g_kind >= 1 && !picked && (ed.bEndpointAddress & 0x80) && (ed.bmAttributes & 3) == 3) { picked = true; g_ep = ed.bEndpointAddress; g_epSize = ed.wMaxPacketSize; }
+                            if (strlen(p.epInfo) + strlen(t) < sizeof p.epInfo) strcat(p.epInfo, t);
+                            if (p.kind >= 1 && !pickedOut && !(ed.bEndpointAddress & 0x80) && (ed.bmAttributes & 3) == 3) { pickedOut = true; p.epOut = ed.bEndpointAddress; }
+                            if (p.kind >= 1 && !picked && (ed.bEndpointAddress & 0x80) && (ed.bmAttributes & 3) == 3) { picked = true; p.ep = ed.bEndpointAddress; p.epSize = ed.wMaxPacketSize; }
                         }
                     }
                 USB_FreeDescriptors(&dd);
             }
         }
-        g_run = true;
-        g_found = LWP_CreateThread(&g_thr, Thread, nullptr, nullptr, 16384, 64) == 0;
-        snprintf(g_status, sizeof g_status, g_found ? (g_kind ? "ready 8BitDo %04X" : "ready") : "thread failed", g_pid);
-        return g_found;
+        p.bits = 0;
+        p.run = true;
+        p.found = LWP_CreateThread(&p.thr, Thread, &p, nullptr, 16384, 64) == 0;
+        snprintf(status, statusSize, p.found ? (p.kind ? "ready 8BitDo %04X" : "ready") : "thread failed", p.pid);
+        return p.found;
     }
-    if (cnt > 0) snprintf(g_status, sizeof g_status, "not found (%d: %04X:%04X)", (int)cnt, g_list[0].vid, g_list[0].pid);
-    else snprintf(g_status, sizeof g_status, "not found (0 devices)");
     return false;
 }
+// One look for the pads among the USB devices (it takes IOS a moment after USB_Initialize to see what is plugged in, so
+// this is tried again, by Poll(), until the first pad shows up, and for a few seconds more for a second).
+static bool TryOnce() {
+    u8 cnt = 0;
+    memset(g_list, 0, sizeof g_list);
+    const s32 rl = USB_GetDeviceList(g_list, 8, 0, &cnt);
+    if (rl < 0) { snprintf(g_status, sizeof g_status, "device list failed (%d)", (int)rl); return false; }
+    bool any = false;
+    if (!g_pad[0].found) any = OpenInto(0, cnt, g_status, sizeof g_status);
+    if (g_pad[0].found && !g_pad[1].found) {
+        if (OpenInto(1, cnt, g_status2, sizeof g_status2)) any = true;
+        else snprintf(g_status2, sizeof g_status2, "none");
+    }
+    if (!g_pad[0].found) {
+        if (cnt > 0) snprintf(g_status, sizeof g_status, "not found (%d: %04X:%04X)", (int)cnt, g_list[0].vid, g_list[0].pid);
+        else snprintf(g_status, sizeof g_status, "not found (0 devices)");
+    }
+    return any;
+}
 static bool Start() {
-    if (g_started) return g_found;
+    if (g_started) return g_pad[0].found;
     g_started = true;
     const s32 ri = USB_Initialize();
     if (ri < 0) { snprintf(g_status, sizeof g_status, "usb init failed (%d)", (int)ri); return false; }
     g_usbUp = true;
-    return TryOnce();
+    g_startMs = (unsigned)ticks_to_millisecs(gettime());
+    TryOnce();
+    return g_pad[0].found;
 }
-// call every frame: until the pad is found, looks again every two seconds (so it can also be plugged in later)
+// call every frame: until the first pad is found, looks again every two seconds (so it can also be plugged in later); a
+// second one is looked for the same way during the first twenty seconds
 static bool Poll() { // true when what g_status says has changed (so it can be logged)
-    if (!g_started || !g_usbUp || g_found || g_fd >= 0) return false;
+    if (!g_started || !g_usbUp) return false;
     const unsigned now = (unsigned)ticks_to_millisecs(gettime());
+    const bool wantFirst = !g_pad[0].found && g_pad[0].fd < 0;
+    const bool wantSecond = g_pad[0].found && !g_pad[1].found && g_pad[1].fd < 0 && now - g_startMs < 20000;
+    if (!wantFirst && !wantSecond) return false;
     if (now - g_lastTry < 2000) return false;
     g_lastTry = now;
-    char before[64];
-    memcpy(before, g_status, sizeof before);
+    char before[128];
+    memcpy(before, g_status, 64);
+    memcpy(before + 64, g_status2, 64);
     TryOnce();
-    return strcmp(before, g_status) != 0;
+    return memcmp(before, g_status, 64) != 0 || memcmp(before + 64, g_status2, 64) != 0;
 }
-// before another program is started: let the pad go
+// before another program is started: let the pads go
+static bool g_keepUsb = false; // set when the data lives on a USB stick: USB_Deinitialize() would drop the stick too
 static void Stop() {
-    g_run = false;
-    g_bits = 0;
-    g_found = false; // (Poll() opens it again if the program that was to start does not)
-    if (g_fd >= 0) {
-        s32 fd = g_fd;
-        g_fd = -1;
-        USB_CloseDevice(&fd);
-        usleep(50000);
+    for (int i = 0; i < kPads; i++) {
+        g_pad[i].run = false;
+        g_pad[i].bits = 0;
+        g_pad[i].found = false; // (Poll() opens it again if the program that was to start does not)
+    }
+    for (int i = 0; i < kPads; i++) {
+        if (g_pad[i].fd >= 0) {
+            s32 fd = g_pad[i].fd;
+            g_pad[i].fd = -1;
+            g_pad[i].deviceId = -1;
+            USB_CloseDevice(&fd);
+            usleep(50000);
+        }
     }
     // the USB manager handle too: left open, the next program to start sees no devices at all
-    if (g_usbUp) {
+    if (g_usbUp && !g_keepUsb) {
         USB_Deinitialize();
         g_usbUp = false;
         g_started = false;
         usleep(50000);
     }
 }
-static unsigned Bits() { return g_found ? g_bits : 0; }
+static void UsbDown() { if (g_usbUp) { USB_Deinitialize(); g_usbUp = false; g_started = false; } }
+static bool Found(int i = 0) { return i >= 0 && i < kPads && g_pad[i].found; }
+static unsigned Bits(int i = 0) { return Found(i) ? g_pad[i].bits : 0; }
 } // namespace astropad

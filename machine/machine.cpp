@@ -237,6 +237,13 @@ void Machine::RunFrame() {
 }
 
 void Machine::RunLine() {
+    // (Board::outputMirror: the object registers as the program last wrote them at FFFFF0-FFFFFB in work RAM; a write
+    // to 400000 is put there too, WriteRegister)
+    if (m_roms.board.outputMirror) {
+        for (int n = 0; n < 6; n++) {
+            objectRegs[n] = Word(&ram[0xFFF0 + n * 2]);
+        }
+    }
     // The video chip's two line counters count down each line (and start again at the top of the frame);
     // one reaching zero asks for a raster interrupt, which comes as far into the line as the third says
     bool raster = false;
@@ -813,7 +820,10 @@ void Machine::WriteRegister(uint32_t address, uint16_t value, uint16_t mask) {
         }
     };
     if (address >= 0x400000 && address < 0x40000C) {
-        combine(objectRegs[(address - 0x400000) / 2]);
+        const uint16_t now = combine(objectRegs[(address - 0x400000) / 2]);
+        if (m_roms.board.outputMirror) {
+            SetWord(&ram[0xFFF0 + (address - 0x400000)], now);
+        }
         return;
     }
     if (address >= 0x618000 && address < 0x61A000) {

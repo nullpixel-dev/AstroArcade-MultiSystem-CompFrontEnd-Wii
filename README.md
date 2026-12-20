@@ -281,8 +281,14 @@ GPL-3.0, like the project it is built on. See [LICENSE](LICENSE) and [THIRD_PART
 - **Arcade Patches** ([arcadepatches.com](https://arcadepatches.com)): the EX, MAX, Arrange and Chronicle patches and their
   kits. The Street Fighter Alpha 3 MAX kit is by Steve Gordon. These are their work; this project only adds configuration
   to run the sets the kits build.
+- **mGBA** ([mgba.io](https://mgba.io), by endrift and contributors, MPL 2.0): the Game Boy Advance emulator the front end starts as an extra entry. It is the official 0.10.5 Wii release, unmodified; copy its `boot.dol` to `cps2/games/mgba.dol`.
+- **Arcade Atavism** ([patreon.com/arcade_atavism](https://www.patreon.com/arcade_atavism)): Final Fight Anniversary Edition for the CPS-2,
+  by grego2d, Gnawtor and griefspammer. It is their game: you make the ROM with their
+  [installer](https://github.com/originalgrego/FinalFightAE-CPS2-Installer) from your own `ffight` and `sfa3` sets.
 - **cps2recomp** recompiler and runtime: Tommy McLeroy ([tmcleroy/cps2recomp](https://github.com/tmcleroy/cps2recomp)).
-- **cheviman**: the Simpsons, TMNT and Out Runners decomps and ports. **Crowded Street**: 3SX / 3s-decomp.
+- **cheviman** ([simpsons-port](https://github.com/cheviman/simpsons-port), [tmnt-port](https://github.com/cheviman/tmnt-port)): the
+  Simpsons, TMNT and Out Runners decompilations and ports. The Wii versions are his code built big-endian, so those games
+  are his work. **Crowded Street**: 3SX / 3s-decomp.
 - MAME authors; superctr and Valley Bell (QSound); Aaron Giles (ymfm); jotego (jtcps2); Loic Petit; superzazu (Z80);
   devkitPro and libogc; cheat data from RetroArch libretro-database (FBNeo).
 

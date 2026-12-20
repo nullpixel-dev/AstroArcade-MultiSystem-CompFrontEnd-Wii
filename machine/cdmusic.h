@@ -8,6 +8,7 @@
 // has asked for (the song, the game's fades) and the port mixes the two. 44100 Hz stereo out, whatever the track's rate.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -51,6 +52,16 @@ public:
     // The game's own stereo sound (`n` frames at `rate`) brought up to 44100 Hz into `out`, with the music mixed in
     void Render(const int16_t *in, int n, int rate, std::vector<int16_t> &out, uint32_t level);
 
+    // Diagnostics: the card reads that took over 8 ms since the last call, and the longest of them (ms); the last start/stop events
+    void TakeReadStats(unsigned &slow, unsigned &longestMs) {
+        slow = m_slowReads.exchange(0);
+        longestMs = m_longestMs.exchange(0);
+    }
+    // How many times the music ran out of read-ahead data (and played silence for a moment) since the last call
+    unsigned TakeStarves() {
+        return m_starves.exchange(0);
+    }
+
     uint32_t frameCount() const {
         return m_decodedFrames;
     }
@@ -72,7 +83,16 @@ private:
 
     bool NextFrame(int16_t *out); // one stereo frame
     bool Fill();     // decodes the next 32 frames into m_pcm
-    bool ReadMore(); // the next piece of the track's stream into m_in
+    bool ReadMore(); // the next piece of the track's stream into m_in (never waits for the card: false with m_starved set if it is not in yet)
+    uint32_t PieceAt(uint32_t pos, int wraps) const; // the size of the piece the stream has at `pos` (0: none, the end)
+    void Ask(uint32_t pos, int wraps);               // asks the reader thread for the piece at `pos` (unless it already has been)
+
+    // The card is read by a thread of its own, a piece ahead, so a slow read never holds up a frame
+    struct Reader;
+    Reader *m_reader = nullptr;
+    uint32_t m_gen = 0; // (which Play the reader's pieces belong to)
+    bool m_asked = false, m_starved = false;
+    uint32_t m_askedPos = 0;
 
     FILE *m_file = nullptr;
     std::vector<Row> m_rows;
@@ -95,6 +115,7 @@ private:
     int16_t m_pcm[64];
     int m_pcmAt = 32; // (frames used: 32 = none left)
     int16_t m_prev[2] = {0, 0};
+    std::atomic<unsigned> m_slowReads{0}, m_longestMs{0}, m_starves{0};
     double m_phase = 0, m_srcPhase = 0;
     int16_t m_srcLast[2] = {0, 0};
     uint32_t m_decodedFrames = 0;

@@ -44,6 +44,9 @@ struct Board {
     // Pairs of files the program list starts with, each the even bytes then the odd ones of the same words (MAME's
     // ROM_LOAD16_BYTE: game.cfg's `board = cps1 pairs=N`); the rest of the list whole words as usual
     int programPairs = 0;
+    // (a CPS-2) the object registers (400000-40000B) also at FFFFF0-FFFFFB in work RAM, as MAME's cps2 maps them, for a
+    // program that writes them there (game.cfg's `board = cps2 output_mirror`: Final Fight AE)
+    bool outputMirror = false;
     // The chip's ID register, which some games check as they start (MAME's first two values for the chip: the
     // register's offset and what it reads; 0: none): two more values after cps_b's nine
     uint8_t idRegister = 0;

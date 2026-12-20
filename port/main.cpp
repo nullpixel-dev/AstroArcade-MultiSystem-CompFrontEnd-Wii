@@ -978,6 +978,9 @@ bool Port::Init(std::string &error) {
     if (!roms.name.empty()) {
         fprintf(stderr, "%s: the set %s (%s)\n", GAME_NAME, roms.set.c_str(), roms.name.c_str());
     }
+    fprintf(stderr, "ROM check: program %08x, graphics %08x, sound %08x, samples %08x\n",
+            (unsigned)crc32(0, roms.program.data(), (uInt)roms.program.size()), (unsigned)crc32(0, roms.graphics.data(), (uInt)roms.graphics.size()),
+            (unsigned)crc32(0, roms.soundProgram.data(), (uInt)roms.soundProgram.size()), (unsigned)crc32(0, roms.samples.data(), (uInt)roms.samples.size()));
 #ifdef GAME_EXTRA_SET
     // Another set the game reads (another game made from the same program, say): from --rom2, or beside --rom
     {
@@ -4952,6 +4955,9 @@ void Port::RunFrame() {
     }
     if (AtFrame(opt.stateSave, frame, path) && !SaveState(path, error)) {
         fprintf(stderr, "%s\n", error.c_str());
+    }
+    if (getenv("CPS2_RAMLOG") && frame % 300 == 0) {
+        fprintf(stderr, "ram at frame %llu: %08x\n", static_cast<unsigned long long>(frame), (unsigned)crc32(0, machine->ram.data(), (uInt)machine->ram.size()));
     }
     if (hashFile && !opt.rollbackTest && !net) { // (RollbackFrame and online play log a frame when it is confirmed)
         fprintf(hashFile, "%llu %08x\n", static_cast<unsigned long long>(frame), StateHash());

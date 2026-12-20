@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Tommy McLeroy. Part of cps2recomp.
 
+#include <set>
+#include <cstdlib>
+#include <cstdio>
 #include "video.h"
 
 #include "../runtime/state.h"
@@ -265,6 +268,16 @@ void Video::DrawObjects(int rasterLine, uint16_t *pens, uint8_t *priority, const
         const uint32_t up = extra && m_objectsFromExtra[i / 4] == 2 ? 0x10000u : 0u; // (Machine::ObjectWritten's mark 2: a bank up)
         const uint8_t *graphics = extra ? m_extraGraphics : m_src.graphics;
         const size_t graphicsSize = extra ? m_extraGraphicsSize : m_src.graphicsSize;
+        {   // diagnostic (CPS2RECOMP_OBJLOG=1): the objects in the top strip, once each (entry, tile code, mark): stderr
+            static const bool log = getenv("CPS2RECOMP_OBJLOG") != nullptr;
+            static std::set<uint64_t> seen;
+            if (log && seen.size() < 400 && ((y + yOffset) & 0x3FF) < 56) {
+                const uint64_t key = (static_cast<uint64_t>(i / 4) << 40) | (static_cast<uint64_t>(code) << 8) | m_objectsFromExtra[i / 4];
+                if (seen.insert(key).second) {
+                    fprintf(stderr, "OBJ entry %u code %05X mark %u attr %04X x %d y %d across %d down %d\n", i / 4, code, m_objectsFromExtra[i / 4], attr, x, y, across, down);
+                }
+            }
+        }
         // (where the first column drawn is in the object's own count across, which wraps at 1024)
         const int first = kWide ? kFirstColumn - wide.side - (wide.object ? wide.object(code, attr, i / 4) : 0) - 16 : 0;
         for (int ty = 0; ty < down; ty++) {
