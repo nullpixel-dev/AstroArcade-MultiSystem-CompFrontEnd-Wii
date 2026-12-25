@@ -34,6 +34,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <strings.h>
+#include <dirent.h>
 #include <ctime>
 #include <string>
 #include <vector>
@@ -402,7 +403,10 @@ static void Text(float x, float y, float size, Col c, const char *s) {
     if (exact) { x = floorf(x + 0.5f); y = floorf(y + 0.5f); } // whole pixels: the baked glyphs stay sharp
     x -= k;
     y -= 2 * k;
-    GX_Begin(GX_QUADS, GX_VTXFMT0, 4 * (int)strlen(s));
+    int drawn = 0; // (the letters the font has: the chip waits for ever if it is promised a corner that does not come)
+    for (const char *q = s; *q; q++) drawn += (unsigned char)*q >= 32 && (unsigned char)*q < 127;
+    if (!drawn) return;
+    GX_Begin(GX_QUADS, GX_VTXFMT0, 4 * drawn);
     for (; *s; s++) {
         const int ch = (unsigned char)*s;
         if (ch < 32 || ch >= 127) {
@@ -468,9 +472,9 @@ struct Img {
     int w = 0, h = 0;
     GXTexObj tex;
 };
-static Img g_logo, g_shot[4];
+static Img *g_shot[4]; // the chosen game's pictures that are in memory (they belong to the store below)
 static int g_shots;
-static int g_artFor = -1, g_artStep, g_artWait;
+static int g_artFor = -1;
 static bool g_artNew;       // (a different game was chosen: the pictures start from the first, after a pause)
 static unsigned g_artSince; // (the frame it was chosen at)
 
@@ -479,8 +483,8 @@ static void FreeImg(Img &im) {
     im.buf = nullptr;
     im.w = im.h = 0;
 }
-static bool LoadImg(const char *base, Img &im) {
-    {   // a ready-made texture first (8 byte header: width, height as 32 bit big-endian; then RGB565 4x4 tiles): no decoding, so it shows at once
+static bool LoadImg(const char *base, Img &im, int have) { // (have: 1 a .tex is there, 2 a .png, 4 a .jpg)
+    if (have & 1) {   // a ready-made texture first (8 byte header: width, height as 32 bit big-endian; then RGB565 4x4 tiles): no decoding, so it shows at once
         char tp[160];
         snprintf(tp, sizeof tp, "%s.tex", base);
         FILE *f = fopen(tp, "rb");
@@ -506,6 +510,7 @@ static bool LoadImg(const char *base, Img &im) {
     }
     static const char *ext[] = {".png", ".jpg"};
     for (const char *e : ext) {
+        if (!(have & (e[1] == 'p' ? 2 : 4))) continue;
         char path[160];
         snprintf(path, sizeof path, "%s%s", base, e);
         int w, h, n;
@@ -516,22 +521,18 @@ static bool LoadImg(const char *base, Img &im) {
             stbi_image_free(px);
             continue;
         }
-        im.buf = memalign(32, (size_t)cw * ch * 4);
+        im.buf = memalign(32, (size_t)cw * ch * 2);
         if (!im.buf) {
             stbi_image_free(px);
             return false;
         }
         for (int ty = 0; ty < ch; ty += 4) {
             for (int tx = 0; tx < cw; tx += 4) {
-                u8 *d = (u8 *)im.buf + ((ty / 4) * (cw / 4) + (tx / 4)) * 64;
+                u16 *d = (u16 *)im.buf + ((ty / 4) * (cw / 4) + (tx / 4)) * 16; // (16-bit colour, as the ready-made ones: half the memory)
                 for (int y = 0; y < 4; y++) {
                     for (int x = 0; x < 4; x++) {
                         const u8 *p = px + ((ty + y) * w + tx + x) * 4;
-                        const int o = (y * 4 + x) * 2;
-                        d[o] = p[3];
-                        d[o + 1] = p[0];
-                        d[32 + o] = p[1];
-                        d[32 + o + 1] = p[2];
+                        *d++ = (u16)((p[0] >> 3) << 11 | (p[1] >> 2) << 5 | p[2] >> 3);
                     }
                 }
             }
@@ -539,41 +540,166 @@ static bool LoadImg(const char *base, Img &im) {
         stbi_image_free(px);
         im.w = cw;
         im.h = ch;
-        DCFlushRange(im.buf, (u32)cw * ch * 4);
-        GX_InitTexObj(&im.tex, im.buf, cw, ch, GX_TF_RGBA8, GX_CLAMP, GX_CLAMP, GX_FALSE);
+        DCFlushRange(im.buf, (u32)cw * ch * 2);
+        GX_InitTexObj(&im.tex, im.buf, cw, ch, GX_TF_RGB565, GX_CLAMP, GX_CLAMP, GX_FALSE);
         GX_InitTexObjFilterMode(&im.tex, GX_LINEAR, GX_LINEAR);
         return true;
     }
     return false;
 }
-// one image a frame, so that choosing a game does not stall
-static void ArtStep(int game) {
-    if (game != g_artFor) {
-        if (g_artFor >= 0 || g_artStep) {
+// The pictures are read by a thread of their own, below the menu's in priority, so that the menu never waits for the card or for a PNG:
+// the chosen game's first picture, the first ones of the games around it in the list, then the chosen game's others. They stay in memory
+// (the least recently wanted go first when there are too many), so that going back to a game shows its picture at once
+struct Pic { int game, shot; u32 bytes; unsigned used; Img im; };
+enum { kWants = 7, kPicMax = 32 };
+static const u32 kPicKeep = 6u << 20, kPicStop = 8u << 20; // (above the first the oldest are dropped, above the second nothing more is read)
+static Pic *g_pics[kPicMax];
+static int g_picN;
+static u32 g_picBytes;
+static int g_want[kWants] = {-1, -1, -1, -1, -1, -1, -1}; // the chosen game, then its neighbours, nearest first
+static s8 g_artKnown[kNumGames];          // the game's folder was looked at
+static u8 g_artHave[kNumGames][4];        // which files each picture has (as LoadImg's `have`)
+static mutex_t g_artLock = LWP_MUTEX_NULL; // (for all of the above)
+static bool g_picFresh;
+static unsigned g_artTick;
+static lwp_t g_artThr;
+static bool g_artOn;
+static volatile bool g_artStop, g_cfgSoon;
+static bool g_hasSd, g_hasUsb;
+static u32 g_picReads, g_picMsMax;
+static void WriteFavLast();
+
+static Pic *FindPic(int game, int shot) {
+    for (int i = 0; i < g_picN; i++)
+        if (g_pics[i]->game == game && g_pics[i]->shot == shot) return g_pics[i];
+    return nullptr;
+}
+static int FirstShot(int game) {
+    for (int k = 0; k < 4; k++) if (g_artHave[game][k]) return k;
+    return -1;
+}
+// what to do next (under the lock): 0 nothing, 1 look at `game`'s folder, 2 read its picture `shot`
+static int NextPic(int &game, int &shot, int &have) {
+    if (g_picN >= kPicMax || g_picBytes >= kPicStop) return 0;
+    for (int w = 0; w < kWants; w++) {
+        const int g = g_want[w];
+        if (g < 0) continue;
+        game = g;
+        if (!g_artKnown[g]) return 1;
+        shot = FirstShot(g);
+        if (shot >= 0 && !FindPic(g, shot)) { have = g_artHave[g][shot]; return 2; }
+    }
+    game = g_want[0];
+    if (game < 0) return 0;
+    for (shot = 0; shot < 4; shot++)
+        if (g_artHave[game][shot] && !FindPic(game, shot)) { have = g_artHave[game][shot]; return 2; }
+    return 0;
+}
+static void *ArtThread(void *) {
+    u64 looked = 0;
+    while (!g_artStop) {
+        if (g_cfgSoon) { g_cfgSoon = false; WriteFavLast(); }
+        if (!looked || ticks_to_millisecs(gettime() - looked) >= 2000) { // (the header's SD and USB signs)
+            struct stat st;
+            g_hasSd = stat("sd:/", &st) == 0;
+            g_hasUsb = stat("usb:/", &st) == 0;
+            looked = gettime();
         }
-        FreeImg(g_logo);
-        for (Img &s : g_shot) FreeImg(s);
-        g_shots = 0;
+        int game = -1, shot = 0, have = 0;
+        LWP_MutexLock(g_artLock);
+        const int what = NextPic(game, shot, have);
+        LWP_MutexUnlock(g_artLock);
+        if (!what) { usleep(10000); continue; }
+        char base[160];
+        if (what == 1) {
+            u8 got[4] = {};
+            snprintf(base, sizeof base, "%s/art/%s", g_home, kGames[game].id);
+            if (DIR *d = opendir(base)) {
+                while (const dirent *e = readdir(d)) {
+                    const char *n = e->d_name;
+                    if (strncasecmp(n, "shot", 4) || n[4] < '1' || n[4] > '4' || n[5] != '.') continue;
+                    got[n[4] - '1'] |= !strcasecmp(n + 6, "tex") ? 1 : !strcasecmp(n + 6, "png") ? 2 : !strcasecmp(n + 6, "jpg") ? 4 : 0;
+                }
+                closedir(d);
+            }
+            LWP_MutexLock(g_artLock);
+            memcpy(g_artHave[game], got, 4);
+            g_artKnown[game] = 1;
+            LWP_MutexUnlock(g_artLock);
+            continue;
+        }
+        const u64 t0 = gettime();
+        snprintf(base, sizeof base, "%s/art/%s/shot%d", g_home, kGames[game].id, shot + 1);
+        Pic *p = new Pic{};
+        const bool ok = LoadImg(base, p->im, have);
+        LWP_MutexLock(g_artLock);
+        if (ok) {
+            p->game = game;
+            p->shot = shot;
+            p->bytes = (u32)p->im.w * p->im.h * 2;
+            p->used = g_artTick;
+            g_pics[g_picN++] = p;
+            g_picBytes += p->bytes;
+            g_picFresh = true;
+            g_picReads++;
+            g_picMsMax = std::max(g_picMsMax, (u32)ticks_to_millisecs(gettime() - t0));
+        } else {
+            g_artHave[game][shot] = 0; // (it cannot be read: not asked for again)
+            delete p;
+        }
+        LWP_MutexUnlock(g_artLock);
+    }
+    if (g_cfgSoon) { g_cfgSoon = false; WriteFavLast(); }
+    return nullptr;
+}
+static void ArtUp() {
+    if (g_artOn) return;
+    if (g_artLock == LWP_MUTEX_NULL) LWP_MutexInit(&g_artLock, false);
+    g_artStop = false;
+    g_artOn = LWP_CreateThread(&g_artThr, ArtThread, nullptr, nullptr, 65536, 40) == 0; // (the menu runs at 64)
+}
+static void ArtDown() { // (before anything that lets go of the card, and before a game starts)
+    if (!g_artOn) return;
+    g_artStop = true;
+    LWP_JoinThread(g_artThr, nullptr);
+    g_artOn = false;
+}
+// once a frame, with nothing being drawn: the games whose pictures are wanted, and the chosen one's that are there
+static void ArtStep(int game, const std::vector<int> &list, int sel) {
+    if (g_artLock == LWP_MUTEX_NULL) return;
+    LWP_MutexLock(g_artLock);
+    g_artTick++;
+    if (game != g_artFor) {
         g_artFor = game;
-        g_artStep = 0;
         g_artNew = true;
-        g_artWait = 4; // (a pause before decoding: scrolling through the list stays smooth)
-        return;
     }
-    if (g_artWait > 0) {
-        g_artWait--;
-        return;
+    g_want[0] = game;
+    const int n = (int)list.size();
+    static const int around[kWants - 1] = {1, -1, 2, -2, 3, -3};
+    for (int i = 0; i < kWants - 1; i++) g_want[i + 1] = game >= 0 && n > 6 ? list[(sel + around[i] + n) % n] : game >= 0 && sel + around[i] >= 0 && sel + around[i] < n ? list[sel + around[i]] : -1;
+    g_shots = 0;
+    for (int k = 0; k < 4; k++)
+        if (Pic *p = game >= 0 ? FindPic(game, k) : nullptr) {
+            p->used = g_artTick;
+            g_shot[g_shots++] = &p->im;
+        }
+    for (int w = 1; w < kWants; w++)
+        if (g_want[w] >= 0 && g_artKnown[g_want[w]])
+            if (Pic *p = FindPic(g_want[w], FirstShot(g_want[w]))) p->used = g_artTick;
+    while (g_picBytes > kPicKeep || g_picN >= kPicMax - 1) { // (too many: the one wanted longest ago goes, never one wanted now)
+        int old = -1;
+        for (int i = 0; i < g_picN; i++)
+            if (g_pics[i]->used != g_artTick && (old < 0 || g_pics[i]->used < g_pics[old]->used)) old = i;
+        if (old < 0) break;
+        g_picBytes -= g_pics[old]->bytes;
+        FreeImg(g_pics[old]->im);
+        delete g_pics[old];
+        g_pics[old] = g_pics[--g_picN];
     }
-    if (g_artStep > 5 || game < 0) return;
-    char base[160];
-    if (g_artStep == 0) {
-        // (logo: not shown, so not loaded)
-    } else {
-        snprintf(base, sizeof base, HP("/art/%s/shot%d"), kGames[game].id, g_artStep);
-        if (LoadImg(base, g_shot[g_shots])) g_shots++;
-    }
-    g_artStep++;
-    GX_InvalidateTexAll();
+    const bool fresh = g_picFresh;
+    g_picFresh = false;
+    LWP_MutexUnlock(g_artLock);
+    if (fresh) GX_InvalidateTexAll();
 }
 static void Image(Img &im, float x, float y, float w, float h, int alpha = 255) {
     SetMode(2);
@@ -919,13 +1045,19 @@ static void WriteCfg() {
     }
 }
 static void WriteFav(int last) {
-    if (FILE *f = fopen(HP("/launcher.cfg"), "w")) {
+    char path[64]; // (not HP: this runs on the art thread too)
+    snprintf(path, sizeof path, "%s/launcher.cfg", g_home);
+    if (FILE *f = fopen(path, "w")) {
         for (int i = 0; i < kNumGames; i++)
             if (g_fav[i]) fprintf(f, "fav = %s\n", kGames[i].id);
         fprintf(f, "music = %d\nsfx = %d\ntheme = %d\n", g_music ? 1 : 0, g_sfx ? 1 : 0, g_theme);
         if (last >= 0) fprintf(f, "last = %s\n", kGames[last].id);
         fclose(f);
     }
+}
+static void WriteFavLast() { WriteFav(g_last); }
+static void SaveFavSoon() { // (written by the art thread, so that the menu does not wait for the card)
+    if (g_artOn) g_cfgSoon = true; else WriteFav(g_last);
 }
 static void LoadDip(const Game &g, u8 *dip) {
     memcpy(dip, g.dip, 3);
@@ -949,30 +1081,47 @@ static void SaveDip(const Game &g, const u8 *dip) {
         fclose(f);
     }
 }
+// The names in the folders that say what is installed, read once each: asking the card for each game by itself walks the whole folder every
+// time, which took longer with every game added
+static std::vector<std::string> g_names[3]; // cps2/games, cps2/rom, cps2 itself
+static void ReadNames() {
+    static const char *dirs[3] = {"/games", "/rom", ""};
+    for (int k = 0; k < 3; k++) {
+        std::vector<std::string> &v = g_names[k];
+        v.clear();
+        if (DIR *d = opendir(HP(dirs[k]))) {
+            while (const dirent *e = readdir(d)) {
+                std::string n = e->d_name;
+                for (char &c : n) if (c >= 'A' && c <= 'Z') c += 32; // (the card's names do not tell capitals apart)
+                v.push_back(n);
+            }
+            closedir(d);
+        }
+        std::sort(v.begin(), v.end());
+    }
+}
+static bool Named(int k, const char *a, const char *b = "") {
+    std::string n = std::string(a) + b;
+    for (char &c : n) if (c >= 'A' && c <= 'Z') c += 32;
+    return std::binary_search(g_names[k].begin(), g_names[k].end(), n);
+}
 static bool Installed(int i) {
-    char path[128];
-    snprintf(path, sizeof path, HP("/games/%s.dol"), kGames[i].id);
-    struct stat st;
-    if (stat(path, &st) != 0) return false;
+    if (!Named(0, kGames[i].id, ".dol")) return false;
     if (!strcmp(kGames[i].id, "mgba")) return true; // (the emulator's own menu finds the GBA ROMs on the card)
     if (!strcmp(kGames[i].id, "3sx")) { // (not a ROM set: the player's own disc file, copied to cps2/3sx/)
-        snprintf(path, sizeof path, HP("/3sx/SF33RD.AFS"));
-        return stat(path, &st) == 0;
+        struct stat st;
+        return stat(HP("/3sx/SF33RD.AFS"), &st) == 0;
     }
     if (!strcmp(kGames[i].id, "aleste") || !strcmp(kGames[i].id, "metalgear") || !strcmp(kGames[i].id, "metalgear2") || !strcmp(kGames[i].id, "aleste2") || !strcmp(kGames[i].id, "mrghost")) { // (the player's own MSX ROM)
-        snprintf(path, sizeof path, HP("/rom/%s.rom"), kGames[i].id);
-        return stat(path, &st) == 0;
+        return Named(1, kGames[i].id, ".rom");
     }
     if (!strcmp(kGames[i].id, "simpsons") || !strcmp(kGames[i].id, "tmnt") || !strcmp(kGames[i].id, "outrunners") || !strcmp(kGames[i].id, "segasonic")) { // (not a ROM folder: the asset pack made from the ROM set on a computer)
-        snprintf(path, sizeof path, HP("/%s.assets"), kGames[i].id);
-        return stat(path, &st) == 0;
+        return Named(2, kGames[i].id, ".assets");
     }
     // the game's ROM set has to be on the card too: a folder, or a .zip or .7z
     const char *ext[3] = {"", ".zip", ".7z"};
-    for (int e = 0; e < 3; e++) {
-        snprintf(path, sizeof path, HP("/rom/%s%s"), kGames[i].romset, ext[e]);
-        if (stat(path, &st) == 0) return true;
-    }
+    for (int e = 0; e < 3; e++)
+        if (Named(1, kGames[i].romset, ext[e])) return true;
     return false;
 }
 
@@ -1346,15 +1495,9 @@ static void NetPoll() {
 }
 
 // storage and network glyphs (left of the controller batteries): SD card, USB stick, Wi-Fi. SD and USB light up when that card or stick is
-// mounted (looked at every couple of seconds); Wi-Fi shows the network's real state (NetPoll)
-static bool g_hasSd, g_hasUsb;
+// mounted (looked at every couple of seconds, by ArtThread); Wi-Fi shows the network's real state (NetPoll)
 static void DrawStatus() {
     const CabTheme &th = T();
-    if (g_frame % 120 == 1 || g_frame < 2) {
-        struct stat st;
-        g_hasSd = stat("sd:/", &st) == 0;
-        g_hasUsb = stat("usb:/", &st) == 0;
-    }
     Panel(15, 18, 287, 30, th.sub, th.sub, th.subB, 7);
     const bool sdHome = !strcmp(g_dev, "sd:");
     // Wi-Fi: four rising bars, all lit when the console has an address; climbing while it connects; dim when it has none
@@ -1515,14 +1658,14 @@ static void DrawScreenBox(int gi) {
         const unsigned t = held < 90 ? 0 : held - 90;
         const int phase = (t / 200) % g_shots;
         const int into = t % 200;
-        ImageFit(g_shot[phase], x, y, w, h);
-        if (g_shots > 1 && into > 170) ImageFit(g_shot[(phase + 1) % g_shots], x, y, w, h, (into - 170) * 255 / 30);
+        ImageFit(*g_shot[phase], x, y, w, h);
+        if (g_shots > 1 && into > 170) ImageFit(*g_shot[(phase + 1) % g_shots], x, y, w, h, (into - 170) * 255 / 30);
     } else {
         RectV(x, y, w, h, Mix(0x000000ff, ac[0], 50), Mix(0x000000ff, ac[1], 40));
         TextC(x + w / 2, y + h / 2 - 20, 22, 0xffffffdd, Fit(kGames[gi].name, 22, w - 20).c_str());
         char b[96];
         snprintf(b, sizeof b, "ADD ART: %s/art/%s/", g_home, kGames[gi].id);
-        TextC(x + w / 2, y + h / 2 + 10, 10, 0xffffff99, b);
+        if (g_artKnown[gi] && FirstShot(gi) < 0) TextC(x + w / 2, y + h / 2 + 10, 10, 0xffffff99, b); // (not while its picture is on its way)
     }
     // (the game's logo is no longer drawn over the picture's corner)
     const Game &g = kGames[gi];
@@ -2241,8 +2384,20 @@ static bool Ios58Present() {
     free(t);
     return found;
 }
+// how the menu ran, for the log: written when it is left, not while it is up
+static u32 g_mFrames, g_mWorst, g_mLate;
+static u64 g_mSum;
+static void MenuLog() {
+    char b[200];
+    snprintf(b, sizeof b, "menu: %u frames, %u us each, worst %u, %u late; pictures: %u read, longest %u ms, %u KB kept", g_mFrames, g_mFrames ? (u32)(g_mSum / g_mFrames) : 0, g_mWorst, g_mLate, g_picReads, g_picMsMax, g_picBytes >> 10);
+    Log(b);
+    g_mFrames = g_mWorst = g_mLate = 0;
+    g_mSum = 0;
+}
 static void StartGame(int gi) {
     char path[128];
+    ArtDown();
+    MenuLog();
     WriteCfg();
     WriteFav(gi);
     snprintf(path, sizeof path, HP("/games/%s.dol"), kGames[gi].id);
@@ -2258,6 +2413,7 @@ static void StartGame(int gi) {
     AudioUp();
     if (IOS_GetVersion() == 58) astropad::Start(); // (the game did not start: the pad again)
     MusicStart();
+    ArtUp();
     char b[160];
     snprintf(b, sizeof b, "COULD NOT START: %s", err);
     Log(b);
@@ -2277,6 +2433,7 @@ int main() {
     g_hoUsbDown = astropad::UsbDown;
     Stage(COLOR_BLACK);
     mkdir(HP(""), 0777);
+    { struct stat ls; if (stat(HP("/launcher.log"), &ls) == 0 && ls.st_size > 200 * 1024) { remove(HP("/launcher.old.log")); rename(HP("/launcher.log"), HP("/launcher.old.log")); } } // (a new one past 200 KB, the last one kept)
     Log("---- launcher start (build " __DATE__ " " __TIME__ ")");
     { char ib[96]; snprintf(ib, sizeof ib, "ios: started on %d, reload 58 -> %d, now %d", iosWas, iosRet, (int)IOS_GetVersion()); Log(ib); }
     CONF_Init();
@@ -2302,23 +2459,29 @@ int main() {
     mkdir(HP("/art"), 0777);
     ReadCfg();
     Loading("ASTRO ARCADE"); // (the splash: the same screen as when a game starts, shown while the rest is set up)
-    MusicPreload(); // (the menu music is read into memory here, while the splash is up)
-    // The network comes up here too, on the splash, and not a second into browsing the list (where its start stalled the card and
+    const u64 up0 = gettime();
+    // The network comes up here, on the splash, and not a second into browsing the list (where its start stalled the card and
     // USB reads for a moment): started now, waited for up to five seconds, the Wi-Fi glyph and the log taking it from NetPoll as before
     g_netTries = 1;
     g_netAt = g_frame;
     g_net = net_init_async(nullptr, nullptr) == 0 ? 1 : 3;
     if (g_net == 3) net_deinit();
+    // (while it does: the menu music read into memory, and what is on the card)
+    MusicPreload();
+    const u64 up1 = gettime();
+    ReadNames();
+    for (int i = 0; i < kNumGames; i++) {
+        g_inst[i] = Installed(i);
+        g_installedCount += g_inst[i];
+    }
+    const u64 up2 = gettime();
     for (int w = 0; g_net == 1 && w < 150 && net_get_status() == -EBUSY; w++) Loading("ASTRO ARCADE", false);
+    { char b[120]; snprintf(b, sizeof b, "start: music %u ms, %d games found in %u ms, network waited for %u ms", (u32)ticks_to_millisecs(up1 - up0), g_installedCount, (u32)ticks_to_millisecs(up2 - up1), (u32)ticks_to_millisecs(gettime() - up2)); Log(b); }
     if (IOS_GetVersion() == 58) astropad::Start(); // (the USB pad code needs IOS 58's USB 2.0 driver: on other IOSes, a Wii Mini, it is left alone)
     { char b[96]; snprintf(b, sizeof b, "astro pad: %s", astropad::g_status); Log(b); }
     { char b[200]; snprintf(b, sizeof b, "pad endpoints: %s -> using %02X/%d reports %d", astropad::g_epInfo, astropad::g_ep, astropad::g_epSize, (int)astropad::g_reports); Log(b); }
     ApplyAlign();
     ApplyDeflicker();
-    for (int i = 0; i < kNumGames; i++) {
-        g_inst[i] = Installed(i);
-        g_installedCount += g_inst[i];
-    }
     Log("cfg ok");
     Rebuild(g_last);
     Log("list ok");
@@ -2326,9 +2489,11 @@ int main() {
     atexit([] { NetStop(); SlotLed(false); }); // (leaving for the Homebrew Channel: the network is shut down first)
     AudioUp();
     MusicStart();
+    ArtUp();
     int overlay = 0; // 0 none, 1 moves, 2 test
     bool quit = false;
     while (!quit) {
+        const u64 f0 = gettime();
         { static bool once; if (astropad::g_found && !once) { once = true; char eb[160]; snprintf(eb, sizeof eb, "pad endpoints: %s -> using %02X/%d", astropad::g_epInfo, astropad::g_ep, astropad::g_epSize); Log(eb); } }
         { static int le; if (astropad::g_found && astropad::g_err != le) { le = astropad::g_err; char eb[96]; snprintf(eb, sizeof eb, "pad read error: %d (ok reads %d)", le, (int)astropad::g_okReads); Log(eb); } }
         {   // (calibration) every change of the pad's report goes in the log as "raw: ..."
@@ -2374,7 +2539,7 @@ int main() {
             if ((p & kLeft) && !g_list.empty()) g_sel = std::max(g_sel - kRows, 0);
             if (gi >= 0 && (p & kY) && g_device != 2) {
                 g_fav[gi] = !g_fav[gi];
-                WriteFav(-1);
+                SaveFavSoon();
                 if (g_tab == 8) Rebuild();
             }
             if (gi >= 0 && (p & kX)) overlay = 1;
@@ -2434,9 +2599,9 @@ int main() {
             const int d = ((p & kRight) ? 1 : 0) - ((p & kLeft) ? 1 : 0);
             if (d) {
                 if (g_testSel == 2) g_rot = (g_rot + 3 + d) % 3;
-                if (g_testSel == 5) { g_theme = (g_theme + kNumThemes + d) % kNumThemes; WriteFav(g_last); }
-                if (g_testSel == 6) { g_sfx = !g_sfx; WriteFav(g_last); }
-                if (g_testSel == 7) { g_music = !g_music; g_mplay = g_music; WriteFav(g_last); }
+                if (g_testSel == 5) { g_theme = (g_theme + kNumThemes + d) % kNumThemes; SaveFavSoon(); }
+                if (g_testSel == 6) { g_sfx = !g_sfx; SaveFavSoon(); }
+                if (g_testSel == 7) { g_music = !g_music; g_mplay = g_music; SaveFavSoon(); }
             }
             if (p & kA) {
                 if (g_testSel == 0) {
@@ -2457,6 +2622,8 @@ int main() {
                     } else {
                         // start the game with its board's test switch on: its own settings (NVRAM) menu
                         char path[128];
+                        ArtDown();
+                        MenuLog();
                         SaveRot(kGames[gi]);
                         WriteCfg();
                         WriteFav(gi);
@@ -2478,6 +2645,7 @@ int main() {
                         Log(b);
                         Toast(b);
                         remove(HP("/testmenu.flag"));
+                        ArtUp();
                         VIDEO_SetBlack(FALSE);
                     }
                 } else if (g_testSel == 4) {
@@ -2485,14 +2653,14 @@ int main() {
                     LoadAssign();
                 } else if (g_testSel == 5) {
                     g_theme = (g_theme + 1) % kNumThemes;
-                    WriteFav(g_last);
+                    SaveFavSoon();
                 } else if (g_testSel == 6) {
                     g_sfx = !g_sfx;
-                    WriteFav(g_last);
+                    SaveFavSoon();
                 } else if (g_testSel == 7) {
                     g_music = !g_music;
                     g_mplay = g_music;
-                    WriteFav(g_last);
+                    SaveFavSoon();
                 } else if (g_testSel == 8) {
                     if (gi >= 0) SaveRot(kGames[gi]);
                     WriteCfg();
@@ -2558,7 +2726,7 @@ int main() {
             }
         }
 
-        ArtStep(overlay == 0 ? gi : g_artFor);
+        ArtStep(overlay == 0 ? gi : g_artFor, g_list, g_sel);
         if (g_frame < 3) Log("frame start");
 
         DrawBackground();
@@ -2597,8 +2765,17 @@ int main() {
             TextC(320, 378, 12, 0xffffffff, Fit(g_toast, 12, 500).c_str());
         }
         if (g_frame < 3) Log("drawn");
+        const u32 took = (u32)ticks_to_microsecs(gettime() - f0);
         EndFrame();
+        if (g_frame > 60 && took < 400000) { // (not the wait when a game is chosen)
+            g_mFrames++;
+            g_mSum += took;
+            g_mWorst = std::max(g_mWorst, took);
+            g_mLate += took > 16000;
+        }
         if (g_frame < 3) Log("presented");
     }
+    ArtDown();
+    MenuLog();
     return 0;
 }
